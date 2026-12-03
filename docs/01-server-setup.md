@@ -868,6 +868,31 @@ nc -vz -w5 discovery.razor.cloudmark.com 2703            # Razor2: succeeded/ope
 sa-learn --dump magic | grep -E 'nspam|nham'              # Bayes: ≥ 200 каждого — фильтр участвует в оценке
 ```
 
+**Доверенные отправители.** Два способа, применяются вместе:
+
+| Способ | Где | Проверка подлинности | Для кого |
+| --- | --- | --- | --- |
+| `welcomelist_auth` SpamAssassin | `/etc/mail/spamassassin/custom.cf` на master; PMG синхронизирует файл на узлы кластера, обновлением не перезаписывается | да: только при SPF или DKIM pass, тест `USER_IN_WELCOMELIST` (−100). Подделанный отправитель проверяется как обычно | основной способ: госорганы, банки, партнёры с настроенными SPF/DKIM |
+| Правило Welcomelist (Mail Filter, приоритет 86, In, Accept) | Who-объект Welcomelist: Regex, Domain, адрес, IP | нет: подделанный `From` проходит | только отправители без SPF/DKIM (партнёры с неисправной настройкой почты); по возможности — по IP, а не по адресу |
+
+Правило Welcomelist стоит ниже Blocklist (98), Block Viruses (96), Block Dangerous Files (93) и Block Multimedia Files (87): вирусы и опасные вложения от доверенных отправителей всё равно блокируются, пропускаются только проверки на спам (85 и ниже).
+
+Regex в Who-объекте сравнивается с **полным** адресом конверта (не с заголовком `From:`), без слешей `/…/`. Неверно: `/^.gov.md` — не совпадёт ни с чем. Верно: `.*@(.+\.)?gov\.md`. Перед сохранением — кнопка **Test** с полным адресом. Сработавшее правило видно в журнале: `accept mail … (rule: Welcomelist)`; `rule: default-accept` — не сработало.
+
+```bash
+# на PMG master
+cat >> /etc/mail/spamassassin/custom.cf <<'EOF'
+welcomelist_auth *@gov.md
+welcomelist_auth *@*.gov.md
+EOF
+spamassassin --lint && echo OK
+pmgconfig sync --restart 1
+# на втором узле: файл приехал
+ssh root@mx2 'grep welcomelist_auth /etc/mail/spamassassin/custom.cf'
+# по следующему письму
+grep 'SA score' /var/log/mail.log | grep USER_IN_WELCOMELIST | tail -3
+```
+
 **Spam Detector → Quarantine:**
 
 | Параметр | Значение | Почему |
