@@ -1122,8 +1122,16 @@ openssl s_client -connect mail.example.net:993 </dev/null 2>/dev/null | openssl 
 ```bash
 grep -rl 'acme-challenge' /opt/zimbra/conf/nginx/templates/    # 4 шаблона nginx.conf.web.*
 /usr/local/bin/certbot_zimbra.sh -p                              # «already patched» или патч + перезапуск прокси
-su - zimbra -c 'zmproxyctl restart'                              # после обновления zimbra-nginx: -p прокси не перезапускает, если патч уже есть
 certbot renew --dry-run                                          # all simulated renewals succeeded
+```
+
+**Обновление `zimbra-nginx` снимает capability с бинарника.** Новый файл nginx ставится без `cap_net_bind_service`, работающий процесс продолжает старый бинарник (`/proc/<pid>/exe … (deleted)`), а первый же перезапуск прокси (вручную, `zmcontrol restart` или хук продления certbot) падает: `nginx: [emerg] bind() to 0.0.0.0:143 failed (13: Permission denied)` — веб-почта, IMAP и POP недоступны (входящая почта идёт без nginx и не теряется). Случилось 03.12.2026 при обновлении 1.24.0 b8 → b9. Сразу после обновления пакетов `zimbra-*`, от root:
+
+```bash
+/opt/zimbra/libexec/zmfixperms -verbose | grep -i capability    # Set capability for …/nginx и …/slapd
+getcap $(readlink -f /opt/zimbra/common/sbin/nginx)              # cap_net_bind_service=ep
+su - zimbra -c 'zmproxyctl restart && zmproxyctl status'        # proxy is running
+ls -l /proc/$(pgrep -u zimbra -o nginx)/exe                      # без (deleted)
 ```
 
 PMG: сертификаты для SMTP и веб-интерфейса выпускает встроенный ACME на каждом узле (раздел 3, Certificates). Срок действия всех сертификатов стоит проверять из n8n с алертом за 14 дней.
