@@ -1131,7 +1131,7 @@ certbot renew --dry-run                                          # all simulated
 /opt/zimbra/libexec/zmfixperms -verbose | grep -i capability    # Set capability for …/nginx и …/slapd
 getcap $(readlink -f /opt/zimbra/common/sbin/nginx)              # cap_net_bind_service=ep
 su - zimbra -c 'zmproxyctl restart && zmproxyctl status'        # proxy is running
-ls -l /proc/$(pgrep -u zimbra -o nginx)/exe                      # без (deleted)
+ls -l /proc/$(pgrep -x -o -u zimbra nginx)/exe                      # без (deleted)
 ```
 
 PMG: сертификаты для SMTP и веб-интерфейса выпускает встроенный ACME на каждом узле (раздел 3, Certificates). Срок действия всех сертификатов стоит проверять из n8n с алертом за 14 дней.
