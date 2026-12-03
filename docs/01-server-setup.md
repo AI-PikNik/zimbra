@@ -1117,6 +1117,15 @@ openssl s_client -connect mail.example.org:587 -starttls smtp </dev/null 2>/dev/
 openssl s_client -connect mail.example.net:993 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName -enddate
 ```
 
+**Обновления Zimbra и патч nginx.** Для HTTP-01 certbot-zimbra добавляет в шаблоны `/opt/zimbra/conf/nginx/templates/nginx.conf.web.*.template` блок `location ^~ /.well-known/acme-challenge` (метка `# patched by certbot_zimbra.sh`). Обновление Zimbra (пакет `zimbra-proxy`) может вернуть исходные шаблоны; `pre_hook = /usr/local/bin/certbot_zimbra.sh -p` в `/etc/letsencrypt/renewal/*.conf` накладывает патч заново перед каждым продлением. `zimbra-nginx` и `zimbra-proxy-components` шаблонов не содержат. После любого обновления пакетов `zimbra-*`:
+
+```bash
+grep -rl 'acme-challenge' /opt/zimbra/conf/nginx/templates/    # 4 шаблона nginx.conf.web.*
+/usr/local/bin/certbot_zimbra.sh -p                              # «already patched» или патч + перезапуск прокси
+su - zimbra -c 'zmproxyctl restart'                              # после обновления zimbra-nginx: -p прокси не перезапускает, если патч уже есть
+certbot renew --dry-run                                          # all simulated renewals succeeded
+```
+
 PMG: сертификаты для SMTP и веб-интерфейса выпускает встроенный ACME на каждом узле (раздел 3, Certificates). Срок действия всех сертификатов стоит проверять из n8n с алертом за 14 дней.
 
 ### Wildcard
