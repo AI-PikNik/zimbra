@@ -986,7 +986,80 @@ journalctl -u pmgmirror --since '-15 min' | tail -20                # синхр
 # не совпадает — на узле с новым сертификатом: pmgcm update-fingerprints
 ```
 
-**MX и общее имя `mxs`.** Сейчас MX: `mxs` (0, два A-адреса — оба узла), `mx1` (5), `mx2` (10). Сертификат на `mxs` через HTTP-01 надёжно не выпустить (Let's Encrypt попадает то на один узел, то на другой), DNS-01 невозможен — у nic.md нет API. Предложено при переключении DNS заменить на `MX 10 mx1` и `MX 10 mx2`: то же распределение нагрузки, и имя в MX совпадает с сертификатом узла (решение не принято).
+**MX и общее имя `mxs`.** MX: `mxs` (0, два A-адреса — оба узла), `mx1` (5), `mx2` (10). HTTP-01 для `mxs` ненадёжен (Let's Encrypt попадает то на один узел, то на другой), у nic.md нет API и NS-записей, поэтому `mxs` проверяется через DNS-01 с делегированием CNAME на собственный acme-dns (выпущено 04.12.2026). В итоге на каждом узле один сертификат на назначение с двумя именами: `mx1`+`mxs` и `mx2`+`mxs`; `mx1`/`mx2` — HTTP-01, `mxs` — DNS-01.
+
+Схема: Let's Encrypt запрашивает `_acme-challenge.mxs.example.com` → CNAME (статичный, у nic.md) → `<subdomain>.acme.intl.example` → зона `acme.intl.example` делегирована (NS у DNS-хостинга intl.example) на acme-dns → TXT, который перед проверкой записал PMG через API acme-dns.
+
+| Компонент | Значение |
+| --- | --- |
+| acme-dns | `joohoi/acme-dns:v2.0.2`, Dokploy (10.0.10.25), проект `acme-dns`, Compose Type **Docker Compose** (не Stack: в Swarm порт не привязать к IP — на `127.0.0.53:53` systemd-resolved) |
+| DNS (наружу) | 53/udp+tcp: NAT 203.0.113.36 и 198.51.100.228 → 10.0.10.25:53 |
+| API | `http://10.0.10.25:8053`, только из внутренней сети (маршрут PMG → Dokploy), наружу не публикуется; регистрация закрыта, `allowfrom` = .181/.182 |
+| intl.example | `acme NS ns-acme.intl.example.`, `ns-acme A 203.0.113.36`, `ns-acme A 198.51.100.228` |
+| nic.md | `_acme-challenge.mxs CNAME <subdomain>.acme.intl.example.` |
+| PMG | Challenge Plugin `acmedns` (DNS API acme-dns): `ACMEDNS_BASE_URL`, `ACMEDNS_USERNAME`, `ACMEDNS_PASSWORD`, `ACMEDNS_SUBDOMAIN` из ответа регистрации; на каждом узле домен `mxs.example.com`, Challenge Type DNS, для SMTP и API |
+| Резервная копия | `/etc/dokploy/compose/acmedns-*/files/acme-dns-data/acme-dns.db` — без неё новая регистрация и новый CNAME у nic.md |
+
+Compose (Provider Raw) и конфигурация (Advanced → Mounts → File Mount, File Path `config.cfg` → `../files/config.cfg`). В образе `/etc/acme-dns` — `VOLUME`: файл монтируется в другой каталог, иначе после неудачного запуска в анонимном томе остаётся каталог `config.cfg` и контейнер не стартует (`not a directory`).
+
+```yaml
+services:
+  acme-dns:
+    image: joohoi/acme-dns:v2.0.2
+    restart: unless-stopped
+    command: ["-c", "/etc/config.cfg"]
+    ports:
+      - "10.0.10.25:53:53/udp"
+      - "10.0.10.25:53:53/tcp"
+      - "10.0.10.25:8053:8053/tcp"
+    volumes:
+      - ../files/config.cfg:/etc/config.cfg:ro
+      - ../files/acme-dns-data:/var/lib/acme-dns
+```
+
+```toml
+[general]
+listen = "0.0.0.0:53"
+protocol = "both4"
+domain = "acme.intl.example"
+nsname = "ns-acme.intl.example"
+nsadmin = "hostmaster.intl.example"
+records = [
+  "acme.intl.example. NS ns-acme.intl.example.",
+]
+debug = false
+
+[database]
+engine = "sqlite"          # в v2 — sqlite, не sqlite3
+connection = "/var/lib/acme-dns/acme-dns.db"
+
+[api]
+ip = "0.0.0.0"
+disable_registration = true   # false — только на время регистрации
+port = "8053"
+tls = "none"
+corsorigins = []
+use_header = false
+header_name = "X-Forwarded-For"
+
+[logconfig]
+loglevel = "info"
+logtype = "stdout"
+logformat = "text"
+```
+
+Регистрация (один раз, с mx1; ответ хранить как пароль): `curl -s -X POST http://10.0.10.25:8053/register -d '{"allowfrom":["10.0.10.11/32","10.0.10.12/32"]}'`.
+
+```bash
+# снаружи
+dig +short NS acme.intl.example @8.8.8.8                    # ns-acme.intl.example.
+dig +short CNAME _acme-challenge.mxs.example.com @8.8.8.8  # <subdomain>.acme.intl.example.
+# с mx1/mx2
+curl -s -o /dev/null -w '%{http_code}\n' http://10.0.10.25:8053/health   # 200
+# на каждом узле PMG
+openssl s_client -starttls smtp -connect localhost:25 </dev/null 2>/dev/null \
+  | openssl x509 -noout -ext subjectAltName                 # DNS:mx1.example.com, DNS:mxs.example.com
+```
 
 ```bash
 # на каждом узле: издатель и срок обоих сертификатов
@@ -1000,7 +1073,7 @@ systemctl list-timers pmg-daily.timer
 
 | Проверка | Ожидаемый результат |
 | --- | --- |
-| порт 25 и 8006 | `issuer` — Let's Encrypt (`R10`–`R14` или `E5`–`E9`), `subject` — имя узла, срок около 90 дней |
+| порт 25 и 8006 | `issuer` — Let's Encrypt (`R10`–`R14` или `E5`–`E9`), `subject` — имя узла, в SAN также `mxs.example.com`, срок около 90 дней |
 | `pmg-daily.timer` | следующий запуск в ближайшие сутки |
 | снаружи: `swaks --server mx1.example.com --tls --quit-after EHLO` | `TLS started` без ошибок сертификата |
 
