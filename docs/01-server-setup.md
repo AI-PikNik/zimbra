@@ -282,36 +282,53 @@ zmmtactl reload
 
 ### 0.9. Предупреждение о внешних письмах
 
-С Zimbra 10.1.13 письма от внешних отправителей показываются с предупреждением над текстом (External Email Warning). Параметры: `zimbraFeatureExternalEmailWarningEnabled` и `zimbraExternalEmailWarningMessage` — глобально или по домену; `zimbraInternalSendersDomain` — **только** COS, домен или учётка: дополнительные домены, которые считаются своими (свой домен получателя внутренний и так). Без него предупреждение получают и письма между нашими доменами.
+Плашка над текстом входящих внешних писем ставится на **PMG** (действие Disclaimer), а не встроенным механизмом Zimbra.
+
+**Почему не Zimbra.** External Email Warning Zimbra (с 10.1.13; `zimbraFeatureExternalEmailWarningEnabled`, `zimbraExternalEmailWarningMessage`, `zimbraInternalSendersDomain`) вставляет текст при доставке в ящик и при этом читает часть письма в кодировке JVM (UTF-8, локаль `C.UTF-8`), не глядя на её `charset`. Письма не в UTF-8 (windows-1251, koi8-r) портятся **безвозвратно**: все буквы заменяются на U+FFFD, заголовок части остаётся `windows-1251`, клиент показывает `пїЅпїЅпїЅ`. Случай 08.12.2026: письмо партнёра из HCL Notes в windows-1251; DKIM-подпись в amavis до вставки — pass, значит тело испорчено при доставке. Настройками не исправляется: `zimbraPrefMailDefaultCharset` (в том числе ISO-8859-1) не влияет, кодировку JVM менять нельзя. Дополнительно: в письмах только с text/plain HTML плашки экранируется. Механизм выключен 08.12.2026:
 
 ```bash
 # от zimbra
-zmprov mcf zimbraFeatureExternalEmailWarningEnabled TRUE
-
-# все наши домены — внутренние, в каждом COS
-for cos in $(zmprov gac); do
-  for d in example.com example.net example.org shop.example news.example intl.example; do
-    zmprov mc "$cos" +zimbraInternalSendersDomain "$d"
-  done
-  echo "$cos: $(zmprov gc "$cos" zimbraInternalSendersDomain | grep -c '^zimbraInternal')"   # 6
-done
+zmprov mcf zimbraFeatureExternalEmailWarningEnabled FALSE
+zmprov gacf zimbraFeatureExternalEmailWarningEnabled               # FALSE
+for d in $(zmprov gad); do v=$(zmprov gd $d zimbraFeatureExternalEmailWarningEnabled | awk '/^zimbra/{print $2}'); [ -n "$v" ] && echo "$d $v"; done   # нет TRUE
 ```
 
-Текст — HTML (жёлтая плашка, румынский и русский). Символы вне латиницы при вставке превращаются в `?`, поэтому записываются HTML-кодами (`&#1055;` и т. п.):
+`zimbraInternalSendersDomain` в COS оставлен: при выключенной функции ни на что не влияет.
+
+**PMG.** Disclaimer PMG берёт кодировку из заголовка части и кодирует в неё текст плашки, тело письма не перекодирует. Если символ плашки в кодировке части не представим, вставка **молча пропускается** — поэтому текст только ASCII: с кириллицей плашка не добавлялась к письмам в `us-ascii` (банки, автоматические рассылки), `ț`/`ș` нет в windows-1251, HTML-коды вроде `&#9888;` в текстовой версии превращаются в те же символы.
+
+| Объект | Настройка |
+| --- | --- |
+| Who Objects → `Internal Domains` | Domain: `example.com`, `example.net`, `example.org`, `shop.example`, `news.example`, `intl.example`; **Match if: Any matches** (с All match группа не совпадает никогда) |
+| Action Objects → Disclaimer `External warning` | Position **Start**, Add Separator — **нет**, текст ниже |
+| Rules → `Add Disclamer IN` | приоритет **87** (ниже вирусов и вложений, выше Welcomelist 86: плашку получают и доверенные отправители, и подделки под них), Direction **In**, From: `Internal Domains` — **None matches**, Action: `External warning` |
+
+Текст — HTML **одной строкой**: для text/plain PMG делает из него текст, и перенос строки с отступом в исходнике даёт пробелы в начале строки.
+
+```html
+<div style="background:#fff3cd;border:1px solid #e0a800;border-left:5px solid #e0a800;padding:8px 12px;margin:0 0 12px 0;color:#5c4400;font-family:Arial,sans-serif;font-size:13px;line-height:1.5"><b>[!] ATENTIE:</b> mesaj din afara companiei. Nu deschideti linkurile si atasamentele daca nu cunoasteti expeditorul.<br><b>[!] WARNING:</b> external sender. Do not open links or attachments from unknown senders.</div>
+```
+
+Изменение тела ломает DKIM-подпись отправителя для последующих проверок (на Zimbra не влияет: письма от PMG — `ALL_TRUSTED`). Плашка в самом письме: видна во всех клиентах, только в новых входящих.
+
+Тест — swaks с сервера Zimbra **на внутренний адрес PMG** (`10.0.10.11`): через `mx1.example.com` соединение идёт через NAT с внешнего адреса без PTR и получает `450 cannot find your hostname`.
 
 ```bash
-zmprov mcf zimbraExternalEmailWarningMessage '<div style="background:#fff3cd;border:1px solid #e0a800;border-left:5px solid #e0a800;padding:8px 12px;color:#5c4400;font-family:Arial,sans-serif;font-size:13px;line-height:1.5"><b>&#9888; Mesajul a sosit din afara companiei.</b> Nu deschide&#539;i linkurile &#537;i ata&#537;amentele dac&#259; nu cunoa&#537;te&#539;i expeditorul.<br><b>&#9888; &#1055;&#1080;&#1089;&#1100;&#1084;&#1086; &#1087;&#1088;&#1080;&#1096;&#1083;&#1086; &#1080;&#1079; &#1074;&#1085;&#1077;&#1096;&#1085;&#1077;&#1075;&#1086; &#1080;&#1089;&#1090;&#1086;&#1095;&#1085;&#1080;&#1082;&#1072;.</b> &#1053;&#1077; &#1086;&#1090;&#1082;&#1088;&#1099;&#1074;&#1072;&#1081;&#1090;&#1077; &#1089;&#1089;&#1099;&#1083;&#1082;&#1080; &#1080; &#1074;&#1083;&#1086;&#1078;&#1077;&#1085;&#1080;&#1103;, &#1077;&#1089;&#1083;&#1080; &#1085;&#1077; &#1079;&#1085;&#1072;&#1077;&#1090;&#1077; &#1086;&#1090;&#1087;&#1088;&#1072;&#1074;&#1080;&#1090;&#1077;&#1083;&#1103;.</div>'
-
-# свой текст -> коды
-python3 -c 'import sys; print("".join(c if ord(c)<128 else "&#%d;" % ord(c) for c in sys.stdin.read().strip()))' <<< '<b>⚠ Текст</b> …'
+swaks --server 10.0.10.11 --from test@outlook.com --to admin@example.com \
+  --header "Subject: test us-ascii" \
+  --add-header "MIME-Version: 1.0" \
+  --add-header "Content-Type: text/plain; charset=us-ascii" \
+  --body "plain ascii test"
+# то же с charset=windows-1251 / koi8-r: тело — iconv -t <charset> | base64, Content-Transfer-Encoding: base64
 ```
 
-Плашка вставляется в само письмо при доставке, поэтому видна во всех клиентах (проверено в веб-интерфейсе и K-9 Mail по IMAP) и действует только на **новые** входящие письма; уже полученные не меняются.
-
-| Проверка | Ожидаемый результат |
+| Проверка (проведена 08–09.12.2026) | Ожидаемый результат |
 | --- | --- |
-| Письмо с внешнего адреса (Gmail) | жёлтая плашка с текстом на двух языках, буквы ț, ș, ă и кириллица без `?` |
-| Письмо с example.net на example.com | без предупреждения |
+| HTML из Gmail | жёлтая плашка, две строки |
+| text/plain `us-ascii`, windows-1251, koi8-r | две строки текстом без отступов, текст письма цел |
+| письмо с вложением | плашка в тексте, вложение на месте |
+| с example.net на example.com | без плашки |
+| журнал PMG | `(rule: Add Disclamer IN)` у внешних писем |
 
 ### Проверка раздела 0
 
