@@ -1205,6 +1205,14 @@ certbot renew --dry-run                                          # all simulated
 getcap $(readlink -f /opt/zimbra/common/sbin/nginx)              # cap_net_bind_service=ep
 su - zimbra -c 'zmproxyctl restart && zmproxyctl status'        # proxy is running
 ls -l /proc/$(pgrep -x -o -u zimbra nginx)/exe                      # без (deleted)
+ls -ld /opt/zimbra/data/tmp/nginx/*                              # client, fastcgi, proxy — zimbra zimbra
+```
+
+**Временные каталоги nginx.** Каталоги `/opt/zimbra/data/tmp/nginx/{client,fastcgi,proxy}` после установки принадлежали `nobody` (755), а рабочие процессы nginx работают от `zimbra`. После обновления nginx (03.12.2026) вложения в веб-клиенте перестали загружаться: «Ошибка при загрузке файла», в `nginx.log` — `[crit] open() "/opt/zimbra/data/tmp/nginx/client/…" failed (13: Permission denied)` на `POST /service/upload`. Исправлено 09.12.2026, перезапуск прокси владельца не меняет:
+
+```bash
+chown -R zimbra:zimbra /opt/zimbra/data/tmp/nginx
+grep -a 'tmp/nginx' /opt/zimbra/log/nginx.log | tail -3        # nginx.log для grep «двоичный» — нужен -a
 ```
 
 PMG: сертификаты для SMTP и веб-интерфейса выпускает встроенный ACME на каждом узле (раздел 3, Certificates). Срок действия всех сертификатов стоит проверять из n8n с алертом за 14 дней.
